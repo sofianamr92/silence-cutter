@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>قص السكتات من الفيديو</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;background:#f4f1ea;color:#1d1b16;line-height:1.6}
+main{max-width:560px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:1.4rem;margin:8px 0 4px}
+p.sub{margin:0 0 16px;color:#5b574c;font-size:.95rem}
+.card{background:#fff;border-radius:14px;padding:16px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+label{display:block;margin:10px 0 2px;font-size:.92rem}
+input[type=range]{width:100%}
+.row{display:flex;justify-content:space-between;gap:8px}
+.chk{display:flex;gap:8px;align-items:center;margin:8px 0}
+button,.btn{display:block;width:100%;padding:14px;border:0;border-radius:12px;background:#1d1b16;color:#fff;font-size:1.05rem;text-align:center;text-decoration:none;margin-top:10px}
+button:disabled{opacity:.5}
+button.sec{background:#e5e0d3;color:#1d1b16}
+progress{width:100%;height:14px}
+#log{font-size:.85rem;color:#5b574c;white-space:pre-wrap;min-height:2em}
+.warn{background:#fff4d6;border-radius:10px;padding:10px;font-size:.88rem}
+video{width:100%;border-radius:10px;margin-top:8px;background:#000}
+</style>
+</head>
+<body>
+<main>
+<h1>قص السكتات من الفيديو</h1>
+<p class="sub">الفيديو بيتعالج على تليفونك. مفيش حاجة بتترفع لأي سيرفر.</p>
+
+<div class="warn" id="support"></div>
+
+<div class="card">
+  <input type="file" id="file" accept="video/*">
+  <div id="info" style="margin-top:8px;font-size:.9rem"></div>
+</div>
+
+<div class="card">
+  <label>مستوى الصمت: <b id="thrV">-35</b> dB (كل ما زاد يقص أكتر)</label>
+  <input type="range" id="thr" min="-60" max="-15" step="1" value="-35">
+  <label>أقل مدة صمت تتقص: <b id="msV">0.5</b> ثانية</label>
+  <input type="range" id="ms" min="0.2" max="3" step="0.1" value="0.5">
+  <label>مسافة تتساب حوالين الكلام: <b id="padV">0.12</b> ثانية</label>
+  <input type="range" id="pad" min="0" max="0.5" step="0.02" value="0.12">
+  <div class="chk"><input type="checkbox" id="den" checked><label for="den" style="margin:0">شيل الضوضاء من الصوت</label></div>
+  <div class="chk"><input type="checkbox" id="norm"><label for="norm" style="margin:0">وحّد مستوى الصوت</label></div>
+  <div class="chk"><input type="checkbox" id="strip"><label for="strip" style="margin:0">شيل الصوت خالص (فيديو صامت)</label></div>
+  <label>أقصى جودة للصورة</label>
+  <select id="res" style="width:100%;padding:10px;border-radius:8px">
+    <option value="480">480p (أسرع)</option>
+    <option value="720" selected>720p</option>
+    <option value="1080">1080p (أبطأ بكتير)</option>
+  </select>
+</div>
+
+<button id="go" disabled>ابدأ القص</button>
+<button id="cancel" class="sec" style="display:none">إلغاء</button>
+
+<div class="card" id="prog" style="display:none">
+  <progress id="bar" max="100" value="0"></progress>
+  <div id="log"></div>
+</div>
+
+<div class="card" id="result" style="display:none">
+  <b id="resInfo"></b>
+  <video id="vid" controls playsinline></video>
+  <a class="btn" id="dl" download="video_cut.mp4">حفظ الفيديو</a>
+  <button class="sec" id="share" style="display:none">مشاركة / حفظ في الصور</button>
+</div>
+
+<div class="card" style="font-size:.85rem;color:#5b574c">
+  حدود التليفون: الأفضل فيديوهات لحد 5 دقايق أو 300 ميجا. الأدوات بتتحمّل أول مرة (حوالي 30 ميجا) فلازم إنترنت. بيشتغل أبطأ من الفيديو نفسه، وسيب الصفحة مفتوحة وماتقفلش الشاشة. لو الصفحة فصلت، جرب فيديو أقصر أو جودة أقل.
+</div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd/ffmpeg.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.1/dist/umd/index.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const CORE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm';
+const FF = 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd';
+let ffmpeg = null, loaded = false, busy = false, cancelled = false, outUrl = null;
+let logBuf = '';
+
+['thr','ms','pad'].forEach(k => $(k).addEventListener('input', () => $(k+'V').textContent = $(k).value));
+
+const ok = typeof WebAssembly === 'object' && typeof Worker !== 'undefined';
+$('support').textContent = ok ? 'لو الصفحة فصلت في النص، الفيديو كبير على التليفون. جرب أقصر.' : 'المتصفح ده مش بيدعم الأداة. استخدم Chrome أو Safari حديث.';
+if (!ok) $('go').disabled = true;
+
+$('file').addEventListener('change', () => {
+  const f = $('file').files[0];
+  if (!f) return;
+  const mb = f.size / 1e6;
+  $('info').textContent = f.name + ' - ' + mb.toFixed(0) + ' ميجا' + (mb > 300 ? ' (كبير على التليفون، ممكن يفصل)' : '');
+  $('go').disabled = !ok;
+});
+
+function log(m) { $('log').textContent = m; }
+function setBar(p) { $('bar').value = Math.round(p * 100); }
+
+async function ensureLoaded() {
+  if (loaded) return;
+  log('بحمّل الأدوات (أول مرة بس، حوالي 30 ميجا)...');
+  const { FFmpeg } = FFmpegWASM;
+  const { toBlobURL } = FFmpegUtil;
+  ffmpeg = new FFmpeg();
+  ffmpeg.on('log', ({ message }) => { logBuf += message + '\n'; if (logBuf.length > 400000) logBuf = logBuf.slice(-200000); });
+  await ffmpeg.load({
+    classWorkerURL: await toBlobURL(FF + '/814.ffmpeg.js', 'text/javascript'),
+    coreURL: await toBlobURL(CORE + '/ffmpeg-core.js', 'text/javascript'),
+    wasmURL: await toBlobURL(CORE + '/ffmpeg-core.wasm', 'application/wasm'),
+  });
+  loaded = true;
+}
+
+function keepSegments(sil, dur, padding, fps) {
+  const keep = []; let pos = 0;
+  for (const [s, e0] of sil) {
+    const e = e0 == null ? dur : e0;
+    const a = pos, b = s + padding;
+    if (b - a >= 0.15) keep.push([a, Math.min(b, dur)]);
+    pos = Math.max(pos, e - padding);
+  }
+  if (dur - pos >= 0.15) keep.push([pos, dur]);
+  const out = [];
+  for (let [a, b] of keep) {
+    a = Math.round(a * fps) / fps; b = Math.round(b * fps) / fps;
+    if (out.length && a <= out[out.length-1][1]) out[out.length-1][1] = Math.max(out[out.length-1][1], b);
+    else if (b > a) out.push([a, b]);
+  }
+  return out;
+}
+
+async function run(file, opt) {
+  await ensureLoaded();
+  const ext = (file.name.match(/\.[A-Za-z0-9]+$/) || ['.mp4'])[0];
+  const inName = 'input' + ext;
+  const dir = '/in';
+  try { await ffmpeg.createDir(dir); } catch (e) {}
+  const wrapped = new File([file], inName, { type: file.type });
+  try { await ffmpeg.unmount(dir); } catch (e) {}
+  await ffmpeg.mount('WORKERFS', { files: [wrapped] }, dir);
+  const inp = dir + '/' + inName;
+
+  // probe
+  logBuf = '';
+  await ffmpeg.exec(['-i', inp, '-f', 'null', '-t', '0.01', '-']).catch(() => {});
+  let m = logBuf.match(/Duration:\s*(\d+):(\d+):(\d+\.?\d*)/);
+  if (!m) throw new Error('مش قادر أقرأ الفيديو ده.');
+  const dur = (+m[1]) * 3600 + (+m[2]) * 60 + parseFloat(m[3]);
+  const hasA = /Stream #.*Audio/.test(logBuf);
+  const hasV = /Stream #.*Video/.test(logBuf);
+  const f = logBuf.match(/([\d.]+) fps/);
+  let fps = f ? parseFloat(f[1]) : 25; if (!(fps >= 1 && fps <= 120)) fps = 25;
+  if (!hasA) throw new Error('الفيديو ده مفيهوش صوت، فمفيش سكتات أكتشفها.');
+
+  // silence detection (progress via ffmpeg progress event)
+  log('بدوّر على السكتات...');
+  logBuf = '';
+  const onp = ({ progress }) => setBar(Math.min(0.3, progress * 0.3));
+  ffmpeg.on('progress', onp);
+  await ffmpeg.exec(['-i', inp, '-vn', '-af', `silencedetect=noise=${opt.thr}dB:d=${opt.ms}`, '-f', 'null', '-']);
+  ffmpeg.off('progress', onp);
+  if (cancelled) throw new Error('cancelled');
+  const starts = [...logBuf.matchAll(/silence_start:\s*(-?[\d.]+)/g)].map(x => +x[1]);
+  const ends = [...logBuf.matchAll(/silence_end:\s*(-?[\d.]+)/g)].map(x => +x[1]);
+  const sil = starts.map((s, i) => [Math.max(0, s), i < ends.length ? ends[i] : null]);
+  const keep = keepSegments(sil, dur, opt.pad, fps);
+  if (!keep.length) throw new Error('كله شكله صامت. زوّد مستوى الصمت (مثلا -30).');
+  const kept = keep.reduce((t, [a, b]) => t + b - a, 0);
+  log(`لقيت ${sil.length} سكتة. هيفضل ${kept.toFixed(0)} ثانية من ${dur.toFixed(0)}.`);
+
+  // filter graph
+  const n = keep.length;
+  const useA = !opt.strip;
+  let g = '';
+  keep.forEach(([a, b], i) => {
+    if (hasV) {
+      const sc = `scale=-2:'min(${opt.res},ih)'`;
+      g += `[0:v:0]trim=start=${a.toFixed(3)}:end=${b.toFixed(3)},setpts=PTS-STARTPTS,${sc}[v${i}];`;
+    }
+    if (useA) g += `[0:a:0]atrim=start=${a.toFixed(3)}:end=${b.toFixed(3)},asetpts=PTS-STARTPTS,afade=t=in:d=0.008,afade=t=out:st=${Math.max(0, b - a - 0.008).toFixed(3)}:d=0.008[a${i}];`;
+  });
+  let cat = '';
+  for (let i = 0; i < n; i++) cat += (hasV ? `[v${i}]` : '') + (useA ? `[a${i}]` : '');
+  g += `${cat}concat=n=${n}:v=${hasV ? 1 : 0}:a=${useA ? 1 : 0}${hasV ? '[vout]' : ''}${useA ? '[ac]' : ''}`;
+  if (useA) {
+    const post = [];
+    if (opt.den) post.push('highpass=f=80,afftdn=nr=14:nf=-35:tn=1');
+    if (opt.norm) post.push('loudnorm=I=-16:TP=-1.5:LRA=11');
+    g += `;[ac]${post.length ? post.join(',') : 'anull'}[aout]`;
+  }
+  await ffmpeg.writeFile('graph.txt', g);
+
+  const args = ['-i', inp, '-filter_complex_script', 'graph.txt'];
+  if (hasV) args.push('-map', '[vout]', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '26', '-pix_fmt', 'yuv420p');
+  if (useA) args.push('-map', '[aout]', '-ar', '48000', '-c:a', 'aac', '-b:a', '160k');
+  args.push('-movflags', '+faststart', 'out.mp4');
+
+  log('بقص وبنضف... ممكن ياخد وقت، سيب الصفحة مفتوحة.');
+  const onp2 = ({ progress }) => setBar(0.3 + Math.min(0.7, Math.max(0, progress) * 0.7));
+  ffmpeg.on('progress', onp2);
+  const code = await ffmpeg.exec(args);
+  ffmpeg.off('progress', onp2);
+  try { await ffmpeg.unmount(dir); } catch (e) {}
+  if (cancelled) throw new Error('cancelled');
+  if (code !== 0) throw new Error('فشلت المعالجة. جرب فيديو أقصر أو جودة أقل.');
+  const data = await ffmpeg.readFile('out.mp4');
+  await ffmpeg.deleteFile('out.mp4').catch(() => {});
+  await ffmpeg.deleteFile('graph.txt').catch(() => {});
+  setBar(1);
+  return { data, dur, kept, parts: n };
+}
+
+$('go').addEventListener('click', async () => {
+  const file = $('file').files[0];
+  if (!file || busy) return;
+  busy = true; cancelled = false;
+  $('go').disabled = true; $('cancel').style.display = 'block';
+  $('prog').style.display = 'block'; $('result').style.display = 'none'; setBar(0);
+  const opt = { thr: +$('thr').value, ms: +$('ms').value, pad: +$('pad').value,
+    den: $('den').checked, norm: $('norm').checked, strip: $('strip').checked, res: +$('res').value };
+  try {
+    const r = await run(file, opt);
+    if (outUrl) URL.revokeObjectURL(outUrl);
+    const blob = new Blob([r.data.buffer], { type: 'video/mp4' });
+    outUrl = URL.createObjectURL(blob);
+    $('vid').src = outUrl; $('dl').href = outUrl;
+    $('resInfo').textContent = `خلص: ${r.parts} جزء، ${r.kept.toFixed(0)} ثانية من ${r.dur.toFixed(0)}. الحجم ${(blob.size/1e6).toFixed(1)} ميجا.`;
+    $('result').style.display = 'block';
+    const sf = new File([blob], 'video_cut.mp4', { type: 'video/mp4' });
+    if (navigator.canShare && navigator.canShare({ files: [sf] })) {
+      $('share').style.display = 'block';
+      $('share').onclick = () => navigator.share({ files: [sf] }).catch(() => {});
+    }
+    log('تم.');
+    window.__done = { ok: true, parts: r.parts, kept: r.kept, dur: r.dur, size: blob.size };
+  } catch (e) {
+    log(e.message === 'cancelled' ? 'اتلغى.' : 'خطأ: ' + e.message);
+    window.__done = { ok: false, err: String(e.message || e) };
+    if (e.message === 'cancelled') { loaded = false; }
+  } finally {
+    busy = false; $('go').disabled = false; $('cancel').style.display = 'none';
+  }
+});
+
+$('cancel').addEventListener('click', () => {
+  cancelled = true;
+  try { ffmpeg.terminate(); } catch (e) {}
+  loaded = false; ffmpeg = null;
+  busy = false; $('go').disabled = false; $('cancel').style.display = 'none';
+  log('اتلغى.');
+});
+
+// test hook: ?auto=/sample.mp4
+const auto = new URLSearchParams(location.search).get('auto');
+if (auto) fetch(auto).then(r => r.blob()).then(b => {
+  const dt = new DataTransfer(); dt.items.add(new File([b], 'sample.mp4', { type: 'video/mp4' }));
+  $('file').files = dt.files; $('file').dispatchEvent(new Event('change')); $('go').click();
+});
+</script>
+</body>
+</html>
